@@ -14,7 +14,7 @@ bug in the CasADi model or the NLP cannot vouch for itself:
   * re-integration: each phase re-simulated from its initial state by a tight adaptive
     integrator under the tape's torques (stance as constrained dynamics) and compared at the end
 
-    uv run traj_opt/validate.py [traj_opt/reference/backflip.npz]
+    uv run python -m go2_backflip.traj_opt.validate [reference/backflip.npz]
 """
 
 from __future__ import annotations
@@ -32,7 +32,7 @@ from scipy.interpolate import interp1d
 from go2_backflip import constants as K
 from go2_backflip import sagittal as S
 
-REF = Path(K.REPO_ROOT) / "traj_opt" / "reference" / "backflip.npz"
+REF = K.REFERENCE_DIR / "backflip.npz"
 SCENE = str(Path(K.MODEL_PATH).parent / "scene.xml")
 
 
@@ -75,7 +75,9 @@ def audit(d, mu=K.MU_TO, clearance=0.02, torque_sf=None) -> list[Check]:
     body_gap = np.zeros(n)
     com, L = np.zeros((n, 3)), np.zeros((n, 3))
     fromto = np.zeros(6)
-    m.opt.disableflags |= mujoco.mjtDisableBit.mjDSBL_CONTACT
+    # Contact is accounted for by the planned grf; dry joint friction is not in the TO model
+    # (constants.FRICTIONLOSS), so neither may contribute constraint force to qfrc_inverse.
+    m.opt.disableflags |= mujoco.mjtDisableBit.mjDSBL_CONTACT | mujoco.mjtDisableBit.mjDSBL_FRICTIONLOSS
     for i in range(n):
         md.qpos[:], md.qvel[:], md.qacc[:] = qpos[i], qvel[i], qacc[i]
         mujoco.mj_inverse(m, md)

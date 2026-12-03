@@ -5,14 +5,14 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## What this repo is
 
 Stages 1 and 2 of a three-stage pipeline: **trajectory optimization → mjlab RL imitation (or a
-deterministic tracking controller) → Unitree Go2 hardware**. Stage 1 (`traj_opt/`, `tools/`)
+deterministic tracking controller) → Unitree Go2 hardware**. Stage 1 (`src/go2_backflip/traj_opt/`, `tools/`)
 produces a dynamically feasible backflip reference for the Go2 — `t, qpos, qvel, qacc, ctrl`, the
 contact schedule and the planned ground forces — plus the shared MJCF model, the constants both
 later stages depend on, and the checks that prove the reference against MuJoCo. Stage 2
 (`src/go2_backflip/rl/`) is the mjlab motion-tracking environment that imitates it; it is built
 and checked but not yet trained. Nothing for hardware lives here yet.
 
-`traj_opt/STATUS.md` is the living log: current numbers, what was tried, what is open. Read it
+`STATUS.md` is the living log: current numbers, what was tried, what is open. Read it
 before assuming where things stand.
 
 **History you should know about.** Until 2026-09-18 the optimizer was a Drake
@@ -30,26 +30,27 @@ Managed by **uv** (`pyproject.toml` + `uv.lock`, Python 3.12, venv at `.venv`). 
 Drake and mjlab are ordinary locked dependencies; no `PYTHONPATH` is needed.
 
 ```
-uv run traj_opt/<script>.py
 uv run tools/<script>.py
 ```
 
-The shared package `go2_backflip` (`src/go2_backflip/`) is installed editable. Scripts inside
-`traj_opt/` import each other flat (`import flip`), which works because Python puts a script's
-own directory on `sys.path`.
+The package `go2_backflip` (`src/go2_backflip/`) is installed editable and holds all library
+code: `constants`, `sagittal`, `traj_opt` (`flip`, `tape`, `validate`) and `rl`. `tools/` holds
+only command-line entry points; `solve.py` imports its sibling `mj_track` flat, which works
+because Python puts a script's own directory on `sys.path`. Paths to the shipped references and
+the scratch directory are `constants.REFERENCE_DIR` / `OUT_DIR`.
 
 ## Commands
 
 ```bash
 # Solve from a cold start (~40 s, of which ~6 s is IPOPT), audit the 500 Hz tape against MuJoCo,
-# roll it out closed-loop in MuJoCo. Writes traj_opt/out/backflip.npz. Every float field of
+# roll it out closed-loop in MuJoCo. Writes out/backflip.npz. Every float field of
 # flip.Config is a flag (--torque-sf, --body-clearance, --mu, --w-du, ...).
-uv run traj_opt/solve.py [--quiet]
-uv run traj_opt/solve.py --ship --note "why"      # also promote to traj_opt/reference/
-uv run traj_opt/solve.py --refine 2               # re-solve on a 2x mesh, warm-started
+uv run tools/solve.py [--quiet]
+uv run tools/solve.py --ship --note "why"         # also promote to reference/
+uv run tools/solve.py --refine 2                  # re-solve on a 2x mesh, warm-started
 
 # The audit alone, on any tape (default: the shipped reference). MuJoCo-only physics checks.
-uv run traj_opt/validate.py [npz]
+uv run python -m go2_backflip.traj_opt.validate [npz]
 
 # THE acceptance test: feedforward + joint PD through MuJoCo's own contact model with hardware
 # torque-speed clipping. Exit 0 iff it lands and stands.
@@ -66,8 +67,8 @@ uv run tools/verify_parity.py
 uv run tools/export_mjlab.py
 
 # Meshcat playback (Animations panel has the timeScale slider) / open-loop divergence.
-uv run traj_opt/replay.py --npz traj_opt/reference/backflip.npz
-uv run traj_opt/mj_divergence.py --npz traj_opt/reference/backflip.npz
+uv run tools/replay.py --npz reference/backflip.npz
+uv run tools/mj_divergence.py --npz reference/backflip.npz
 
 # Regenerate model-derived constants (self-collision tuck box, floor-clearance witness spheres).
 uv run tools/tuck_box.py
@@ -79,19 +80,19 @@ uv run tools/check_envelope.py
 uv run list-envs
 uv run tools/rl_env_check.py                  # build the env, print managers, one zero-action step
 uv run tools/rl_env_check.py --replay [--view] [--action-noise 0.2]   # zero policy = mj_track's controller at 50 Hz; exit 0 iff it lands
-uv run play Mjlab-Tracking-Flat-Unitree-Go2-Backflip --agent zero --no-terminations --motion-file traj_opt/reference/backflip_mjlab.npz
+uv run play Mjlab-Tracking-Flat-Unitree-Go2-Backflip --agent zero --no-terminations --motion-file reference/backflip_mjlab.npz
 uv run train Mjlab-Tracking-Flat-Unitree-Go2-Backflip --env.scene.num-envs 4096 --agent.max-iterations 10000
 ```
 
 No unit-test suite exists; `verify_sagittal.py`, `validate.py`, `mj_track.py` and
 `rl_env_check.py --replay` are the correctness checks, in that order of dependence.
 
-`traj_opt/reference/` is tracked: `backflip.npz` (500 Hz, MuJoCo convention),
+`reference/` is tracked: `backflip.npz` (500 Hz, MuJoCo convention),
 `backflip_mjlab.npz` (the RL clip) and `manifest.json` (full `Config`, IPOPT status, every audit
 margin, the closed-loop result). A solve is a deterministic cold start, so the manifest's config
 is a *recipe* — but IPOPT/MUMPS are not bit-reproducible across machines, so the npz is still
 the artifact. `--ship` refuses unless IPOPT succeeded, the audit is clean, and the closed-loop
-rollout lands with no stray contact. `traj_opt/out/` is scratch and gitignored.
+rollout lands with no stray contact. `out/` is scratch and gitignored.
 
 ## Architecture
 
@@ -113,7 +114,7 @@ Conventions: `R_y(+theta)` tips the nose down so a backflip is `theta → -2π`;
 are **per foot**, torques **per motor**, and the factor 2 for the mirrored pair is applied inside
 `sagittal.py` and nowhere else. `embed_qpos/qvel/ctrl` lift to MuJoCo's full state.
 
-**`traj_opt/flip.py`** is the NLP: four phases (load / launch / flight / absorb, same schedule
+**`src/go2_backflip/traj_opt/flip.py`** is the NLP: four phases (load / launch / flight / absorb, same schedule
 rationale as always — front feet supply the pitch-up moment and leave first), each transcribed by
 Hermite–Simpson in **separated form**: every node, knot *and* midpoint, has its own
 `(q, v, a, u, λ)` and satisfies the equations of motion there, so nothing is first-order-held.
@@ -175,6 +176,17 @@ torque-speed halfplanes) because that is what the motor does. The optimizer uses
 `Config.torque_sf × NOMINAL_TORQUE` (default 0.90) and `speed_sf` (0.90) so a tracking controller
 inherits headroom. Use `torque_speed_halfplanes(peak)` for anything on a tape;
 `torque_speed_bound()` under-rates a back-driven motor (`tools/check_envelope.py`).
+Torque and speed limits are Unitree's URDF values. The torque-speed corner was read off the
+GO-M8010-6 manual's 24 V curve; that reading hasn't been checked, and the curve is probably
+conservative on the robot's ~28.8 V battery.
+
+**Joint dynamics are placeholders pending system identification.** `ARMATURE` (0.01 / 0.02),
+`DAMPING` (0.1) and `FRICTIONLOSS` (0.2 N·m) in `constants.py` are Unitree's own simulation values
+(`unitree_mujoco`, `unitree_rl_mjlab`), not measurements; they must match `go2.xml`, which
+`verify_parity` Check A enforces. The optimizer models damping and armature but not dry friction
+(non-smooth), so `validate`, `verify_sagittal` and `verify_parity` turn off `mjDSBL_FRICTIONLOSS`
+for their inverse-dynamics comparisons; `mj_track` and the RL env keep it on and track through it.
+After a sys-id, update `go2.xml` and `constants.py` together, then re-solve, ship and re-export.
 
 Drake is no longer in the optimization path — only `replay.py` (meshcat) and
 `verify_parity.py` use it.

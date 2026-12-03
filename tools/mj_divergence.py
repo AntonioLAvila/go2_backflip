@@ -5,7 +5,7 @@ contact: Drake sees condim=3 / mu=0.8 point contact, MuJoCo uses condim=6, an el
 and solimp compliance. The number this prints is the robustness budget the RL stage inherits,
 not a bug -- it is expected to grow the moment a foot touches down.
 
-    uv run traj_opt/mj_divergence.py
+    uv run tools/mj_divergence.py
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ import numpy as np
 
 from go2_backflip import constants as K
 
-NPZ = Path(__file__).resolve().parent / "reference" / "backflip.npz"
+NPZ = K.REFERENCE_DIR / "backflip.npz"
 SCENE = str(Path(K.MODEL_PATH).parent / "scene.xml")
 
 

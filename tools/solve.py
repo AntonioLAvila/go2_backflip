@@ -1,7 +1,7 @@
 """Solve the backflip, audit it, track it in MuJoCo, and optionally ship it.
 
-    uv run traj_opt/solve.py                       # -> traj_opt/out/backflip.npz
-    uv run traj_opt/solve.py --torque-sf 0.85 --ship --note "more actuator headroom"
+    uv run tools/solve.py                          # -> out/backflip.npz
+    uv run tools/solve.py --torque-sf 0.85 --ship --note "more actuator headroom"
 
 A solve is a cold start and takes well under a minute, so the reference is a *recipe* again:
 `--ship` records the full Config in manifest.json, and re-running with it reproduces the tape.
@@ -20,15 +20,12 @@ from pathlib import Path
 
 import numpy as np
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
-
-import flip                                                            # noqa: E402
-import tape                                                            # noqa: E402
-import validate                                                        # noqa: E402
-import mj_track                                                        # noqa: E402
+import mj_track  # tools/ sibling
+from go2_backflip import constants as K
+from go2_backflip.traj_opt import flip, tape, validate
 
 HERE = Path(__file__).resolve().parent
-OUT, REF = HERE / "out", HERE / "reference"
+OUT, REF = K.OUT_DIR, K.REFERENCE_DIR
 
 
 def main() -> int:

@@ -16,6 +16,9 @@ import numpy as np
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 MODEL_PATH = str(REPO_ROOT / "go2_mjcf" / "go2.xml")
+# Shipped references (tracked) and solver scratch (gitignored).
+REFERENCE_DIR = REPO_ROOT / "reference"
+OUT_DIR = REPO_ROOT / "out"
 
 # The foot is a SPHERE, not a point: radius 22 mm centred at P_ANKLE in the calf frame.
 # Drake drops the <site> tags, so the geom is the only handle on the foot.
@@ -55,11 +58,24 @@ MAX_SPEED = {"hip": 30.1, "thigh": 30.1, "calf": 15.7}         # rad/s
 # from the number the vendor stands behind (flip.Config.torque_sf * NOMINAL_TORQUE).
 NOMINAL_TORQUE = {"hip": 23.7, "thigh": 23.7, "calf": 45.0}
 
-# Reflected rotor inertia, I_rotor * N^2. This is exactly the MJCF `armature` value and
-# exactly Drake's reflected inertia (Drake sets gear_ratio=1, rotor_inertia=armature).
-# Source: Unitree's own mjlab RL config (unitree_rl_mjlab). Keep in sync with the
-# `armature` attributes in go2.xml -- verify_parity Check A fails if they drift.
-ARMATURE = {"hip": 0.01, "thigh": 0.01, "calf": 0.02}
+# --- Joint dynamics: PLACEHOLDERS PENDING SYSTEM IDENTIFICATION -------------------------
+# None of these three is measured. They are Unitree's own simulation values, adopted so the
+# model at least agrees with the vendor; replace them with sys-id results from the real robot
+# (go2.xml first, then here -- verify_parity Check A fails if the two drift).
+#
+# Reflected rotor inertia (MJCF `armature`; Drake's rotor_inertia with gear_ratio=1).
+# Source: unitree_rl_mjlab, src/assets/robots/unitree_go2/go2_constants.py (0.01 / 0.01 / 0.02;
+# unitree_mujoco uses 0.01 on every joint). For scale, the rotor alone from the Go2 URDF
+# (I = 1.118e-4 kg m^2 on the spin axis) reflects to 0.0045 through 6.33:1 and 0.0165 through
+# the calf's 12.13:1 -- the hip/thigh figure is ~2x that, more than gearbox inertia explains.
+ARMATURE = {"hip": 0.01, "thigh": 0.01, "calf": 0.02}            # kg m^2
+# Viscous damping and Coulomb friction, joint side. Source: unitree_mujoco go2.xml defaults
+# (damping 0.1, frictionloss 0.2 on every joint). Menagerie's damping=2 is not physical (40 N.m
+# of drag at 20 rad/s). The trajectory optimizer models DAMPING (sagittal.py reads dof_damping)
+# but not FRICTIONLOSS -- dry friction is non-smooth -- so validate.py disables it for the
+# inverse-dynamics residual and the tracking controllers absorb it as a disturbance.
+DAMPING = {"hip": 0.1, "thigh": 0.1, "calf": 0.1}                # N m s / rad
+FRICTIONLOSS = {"hip": 0.2, "thigh": 0.2, "calf": 0.2}           # N m
 
 
 def joint_kind(name: str) -> str:

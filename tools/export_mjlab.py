@@ -28,7 +28,7 @@ import numpy as np
 
 from go2_backflip import constants as K
 
-REF = Path(K.REPO_ROOT) / "traj_opt" / "reference"
+REF = K.REFERENCE_DIR
 
 
 def main() -> None:

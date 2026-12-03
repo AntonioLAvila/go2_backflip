@@ -3,10 +3,17 @@
 Living log for the current (sagittal / CasADi) formulation. The Drake formulation it replaced,
 and its three weeks of logs, were deleted on 2026-09-19; see git history before `30f0d0a`.
 
-## Where it stands (2026-09-18)
+## Where it stands (2026-12-03)
 
-`traj_opt/reference/backflip.npz` — 942 samples, 1.882 s: load 0.533, launch 0.278, flight
-0.407, absorb 0.664. Apex base height 0.61 m. Cold start, IPOPT `Solve_Succeeded` in 55
+Re-shipped on 2026-12-03 after `go2.xml`'s joint dynamics were corrected to Unitree's own
+simulation values: damping 0.05 → 0.1 N·m·s/rad, and frictionloss 0.2 N·m added. Neither value
+is measured; both are placeholders until a sys-id (`constants.py`). The optimizer sees the new
+damping; dry friction is outside its model and acts on the tracking controller as a
+disturbance. Effect: sweep unchanged (17/18), Monte Carlo still 100 % landed, clean
+54 % → 49 %, peak torques up ~0.3 N·m.
+
+`reference/backflip.npz` — 942 samples, 1.882 s: load 0.535, launch 0.278, flight
+0.408, absorb 0.663. Apex base height 0.60 m. Cold start, IPOPT `Solve_Succeeded` in 59
 iterations (~6 s in IPOPT, ~40 s wall including CasADi graph construction), constraint violation
 1e-8, dual infeasibility ~1e-10.
 
@@ -15,10 +22,10 @@ iterations (~6 s in IPOPT, ~40 s wall including CasADi graph construction), cons
 | IPOPT `is_success()` | never (dual inf. floor ~3, viol 0.58) | yes, from a cold start |
 | time to a solution | hours of chained restart bursts | ~40 s |
 | audit | 11/11 at knots; tape over hardware envelope by 0.51 N·m | 17/17 on the 500 Hz tape, 5.8 N·m *inside* hardware envelope |
-| peak torque hip / thigh / calf (N·m) | 21.6 / 23.2 / 44.1 (all at the limit) | 7.5 / 15.3 / 27.1 |
+| peak torque hip / thigh / calf (N·m) | 21.6 / 23.2 / 44.1 (all at the limit) | 7.8 / 15.6 / 27.4 |
 | closed-loop MuJoCo, PD+FF, nominal | lands, rear knees scrape the floor | lands clean |
 | `mj_track --sweep` | 13/18 land | 17/18 land (fails only kp=20) |
-| `mj_track --monte-carlo` | 78.5 % land, 6 % clean | 100 % land (500 trials), 54 % clean |
+| `mj_track --monte-carlo` | 78.5 % land, 6 % clean | 100 % land (500 trials), 49 % clean (54 % before frictionloss) |
 | lands with **no feedforward** at all | no (does not rotate) | yes |
 
 "Clean" = no geom other than a foot ever touches the floor. The remaining stray contacts under
@@ -65,14 +72,16 @@ absorb phase, i.e. the feedback controller's job, not the reference's.
 * The landing is scheduled as a simultaneous four-foot touchdown. A rear-first or front-first
   landing may absorb more gently; with 40 s solves this is now cheap to explore — add a phase to
   `Config.phases`.
-* Real joint dry friction is unmodelled (the model reads `go2.xml`'s 0.05 viscous damping only);
-  the RL stage randomises it (`joint_friction` 0-0.3 N·m, damping ×0.4-2).
+* Joint dynamics (armature, damping 0.1, frictionloss 0.2) are Unitree's simulation values, not
+  measurements; a sys-id on the real robot should replace them. Dry friction is in `go2.xml`, so
+  `mj_track` and the RL env see it, but it is not in the TO model. The RL stage randomises around
+  it (`joint_friction` 0-0.3 N·m, damping ×0.4-2, armature ×0.5-2).
 * Out-of-plane stability is untested beyond the 1.6 mm drift and a 100 N shove: the reference is
   exactly sagittal, so roll/yaw are regulated only by the hip PD. RL should randomise there.
 
 ## Hand-off
 
-* RL (mjlab tracking task): `traj_opt/reference/backflip_mjlab.npz`, 50 fps, 0.5 s standing hold
+* RL (mjlab tracking task): `reference/backflip_mjlab.npz`, 50 fps, 0.5 s standing hold
   before and 1.0 s after; extras `ctrl_ff`, `contact`, `grf`, `phase`. The mjlab environment now
   exists: `src/go2_backflip/rl/`, tasks `Mjlab-Tracking-Flat-Unitree-Go2-Backflip[-State-Estimation]`
   (see CLAUDE.md, "Stage 2"). Not trained yet.

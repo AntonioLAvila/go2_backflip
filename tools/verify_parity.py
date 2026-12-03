@@ -73,6 +73,15 @@ def check_structure(plant, m) -> None:
             ok = False
             notes.append(f"{name} damping {dj.default_damping()} vs {m.dof_damping[dof]}")
 
+        # constants.py mirrors the XML's joint dynamics (Drake does not read frictionloss).
+        kind = K.joint_kind(name)
+        for label, want, got in (("armature", K.ARMATURE[kind], m.dof_armature[dof]),
+                                 ("damping", K.DAMPING[kind], m.dof_damping[dof]),
+                                 ("frictionloss", K.FRICTIONLOSS[kind], m.dof_frictionloss[dof])):
+            if not np.isclose(want, got, atol=1e-12):
+                ok = False
+                notes.append(f"{name} {label}: constants.py {want} vs go2.xml {got}")
+
         a = acts[name]
         refl = a.default_rotor_inertia() * a.default_gear_ratio() ** 2
         if not np.isclose(refl, m.dof_armature[dof], atol=1e-12):
@@ -184,7 +193,8 @@ def check_inverse_dynamics(plant, m) -> None:
 
     ctx = plant.CreateDefaultContext()
     m_nc = load_mujoco()
-    m_nc.opt.disableflags |= mujoco.mjtDisableBit.mjDSBL_CONTACT
+    # Drake does not read frictionloss, so compare with it off.
+    m_nc.opt.disableflags |= mujoco.mjtDisableBit.mjDSBL_CONTACT | mujoco.mjtDisableBit.mjDSBL_FRICTIONLOSS
     d = mujoco.MjData(m_nc)
     rng = np.random.default_rng(3)
 

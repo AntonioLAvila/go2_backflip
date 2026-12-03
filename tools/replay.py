@@ -1,7 +1,7 @@
 """Play a backflip npz (default: the shipped reference) in meshcat.
 
-    uv run traj_opt/replay.py [--fps 500] [--npz PATH]
-    uv run traj_opt/replay.py --live [--speed 0.25] [--loops 3]
+    uv run tools/replay.py [--fps 500] [--npz PATH]
+    uv run tools/replay.py --live [--speed 0.25] [--loops 3]
 
 Default mode records the trajectory into a meshcat animation and publishes it, so playback
 is driven by the browser's "Animations" panel -- scrub, pause, and drag `timeScale` to
@@ -31,7 +31,7 @@ from pydrake.systems.framework import DiagramBuilder
 
 from go2_backflip import constants as K
 
-NPZ = Path(__file__).resolve().parent / "reference" / "backflip.npz"
+NPZ = K.REFERENCE_DIR / "backflip.npz"
 
 
 def main() -> None:

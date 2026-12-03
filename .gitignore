@@ -1,7 +1,7 @@
 .venv
 .vscode
 __pycache__/
-traj_opt/out/
+out/
 .claude
 MUJOCO_LOG.TXT
 .ruff_cache

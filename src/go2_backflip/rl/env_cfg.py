@@ -35,7 +35,7 @@ from go2_backflip.rl.go2_robot import (
     get_go2_robot_cfg,
 )
 
-MOTION_FILE = str(K.REPO_ROOT / "traj_opt" / "reference" / "backflip_mjlab.npz")
+MOTION_FILE = str(K.REFERENCE_DIR / "backflip_mjlab.npz")
 
 # 50 Hz control (the DDS rate) from a 500 Hz physics step: the explicit PD in DcMotorActuator is
 # integrated by the physics step, and kp = 60 on a 0.01 kg m^2 armature is marginal at 5 ms.

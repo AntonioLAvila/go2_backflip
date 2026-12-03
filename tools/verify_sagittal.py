@@ -29,7 +29,8 @@ TOL = 1e-9
 
 def main() -> int:
     m = mujoco.MjModel.from_xml_path(K.MODEL_PATH)
-    m.opt.disableflags |= mujoco.mjtDisableBit.mjDSBL_CONTACT
+    # Dry joint friction (constants.FRICTIONLOSS) is deliberately outside the sagittal model.
+    m.opt.disableflags |= mujoco.mjtDisableBit.mjDSBL_CONTACT | mujoco.mjtDisableBit.mjDSBL_FRICTIONLOSS
     d = mujoco.MjData(m)
     sag = S.build()
     rng = np.random.default_rng(0)

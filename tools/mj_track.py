@@ -8,7 +8,7 @@ contact model and the hardware's own torque-speed envelope, does the robot do a 
 stay standing?* If yes, the RL stage starts from a reference that already nearly works and only
 has to learn robustness; if no, it has to learn the maneuver despite its reference.
 
-    uv run tools/mj_track.py [traj_opt/reference/backflip.npz] [--kp 60 --kd 2] [--view]
+    uv run tools/mj_track.py [reference/backflip.npz] [--kp 60 --kd 2] [--view]
 
 Exit status 0 iff the flip lands and holds. Perturbation flags (--mass-scale, --friction,
 --latency-steps, --push) give a cheap robustness sweep with no learning involved.
@@ -25,7 +25,7 @@ import numpy as np
 
 from go2_backflip import constants as K
 
-REF = Path(K.REPO_ROOT) / "traj_opt" / "reference" / "backflip.npz"
+REF = K.REFERENCE_DIR / "backflip.npz"
 SCENE = str(Path(K.MODEL_PATH).parent / "scene.xml")
 FOOT_GEOMS = set(K.FEET)
 
@@ -187,7 +187,7 @@ def main() -> int:
     ap.add_argument("--no-ff", action="store_true", help="PD only, no feedforward torque")
     ap.add_argument("--view", action="store_true")
     ap.add_argument("--save", type=Path, default=None,
-                    help="write the closed-loop rollout as an npz that traj_opt/replay.py plays")
+                    help="write the closed-loop rollout as an npz that tools/replay.py plays")
     ap.add_argument("--sweep", action="store_true", help="robustness table instead of one run")
     ap.add_argument("--monte-carlo", type=int, default=0, metavar="N")
     args = ap.parse_args()

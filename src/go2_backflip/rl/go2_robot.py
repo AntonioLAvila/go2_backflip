@@ -81,7 +81,7 @@ def _motor(kind: str, names: tuple[str, ...], kp: float, kd: float, delay_max_la
         saturation_effort=peak / (1.0 - K.CORNER_SPEED_FRAC),
         velocity_limit=K.MAX_SPEED[kind],
         # armature / frictionloss / viscous_damping stay None: go2.xml is ground truth
-        # (0.01 / 0.02 armature, 0.05 damping); domain randomisation scales them per env.
+        # (constants.ARMATURE / DAMPING / FRICTIONLOSS); domain randomisation varies them per env.
         delay_min_lag=0,
         delay_max_lag=delay_max_lag,  # physics steps; 3 x 2 ms = the 0-6 ms mj_track sweeps
     )
