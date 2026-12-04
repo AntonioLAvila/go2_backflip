@@ -74,6 +74,8 @@ uv run tools/mj_divergence.py --npz reference/backflip.npz
 uv run tools/tuck_box.py
 uv run tools/clearance_points.py
 uv run tools/check_envelope.py
+# The GO-M8010-6 bench curve next to the Go2 envelope; a tape's margins, electrical draw, pack sag.
+uv run tools/motor_curve.py [npz] [--bus-voltage 33.6]
 
 # Stage 2 (mjlab). The tasks are registered through the `mjlab.tasks` entry point in
 # pyproject.toml, so mjlab's own CLIs see them (after `uv sync` if the entry point changed).
@@ -109,7 +111,7 @@ masses, inertias, armature, damping), assembles the Lagrangian of all 13 bodies 
 and lets CasADi differentiate. The mirrored hip-abduction coordinates are carried symbolically
 and evaluated at zero, which yields `hip()` — the torque needed to *hold* the hips at zero under
 load. That is a real limit a hand-written planar model would miss: the old reference ran its
-hips to 21.6 of 23.7 N·m (the shipped one peaks at 7.5).
+hips to 21.6 of 23.7 N·m (the shipped one peaks at 7.9).
 Conventions: `R_y(+theta)` tips the nose down so a backflip is `theta → -2π`; forces
 are **per foot**, torques **per motor**, and the factor 2 for the mirrored pair is applied inside
 `sagittal.py` and nowhere else. `embed_qpos/qvel/ctrl` lift to MuJoCo's full state.
@@ -170,15 +172,30 @@ MuJoCo's soft contact and the motor's real torque-speed clipping, actually lands
 `--monte-carlo` as the figure of merit when changing `Config` — the old reference landed
 78.5 % of trials; the current one lands 100 %.
 
-**Actuator limits come in two flavours.** `PEAK_TORQUE`/`hardware_torque_limits()` are datasheet
-peaks and must keep matching `go2.xml`'s `forcerange`; `mj_track` clips against them (with the
-torque-speed halfplanes) because that is what the motor does. The optimizer uses
-`Config.torque_sf × NOMINAL_TORQUE` (default 0.90) and `speed_sf` (0.90) so a tracking controller
-inherits headroom. Use `torque_speed_halfplanes(peak)` for anything on a tape;
-`torque_speed_bound()` under-rates a back-driven motor (`tools/check_envelope.py`).
-Torque and speed limits are Unitree's URDF values. The torque-speed corner was read off the
-GO-M8010-6 manual's 24 V curve; that reading hasn't been checked, and the curve is probably
-conservative on the robot's ~28.8 V battery.
+**The torque-speed envelope is Unitree's Go2 actuator model**, `UnitreeActuatorCfg_Go2HV` in
+`unitree_rl_lab`: at the motor, 20.2 N·m driving / 23.4 N·m braking, flat to a 13.5 rad/s knee,
+linear to zero at 30 rad/s no-load. `constants.py` holds the four numbers (`MOTOR_*`) and puts
+the calf through its 1.917 linkage (`LINKAGE`). It comes in two forms that read the same
+constants:
+
+* `torque_speed_bound(qd, tau)` is what the motor delivers, and what `mj_track` clips against
+  and the audit's HARDWARE check measures. Driving fades above the knee; braking stays at its
+  peak, because a back-driven motor is not voltage-limited. `derate_braking=True` gives Unitree's
+  simulation clip verbatim, which fades braking too; it is `mj_track --derate-braking` and a
+  sweep case, because under it the rear knees graze the floor on landing.
+* `torque_speed_halfplanes(sf)` is the convex set inside it that the NLP holds: `|tau| <= u_max`,
+  `|tau + k*qd| <= stall`, `|tau - k*qd| <= stall`. The optimizer uses `sf = Config.torque_sf`
+  (0.90) and `speed_sf` (0.90) so a tracking controller inherits headroom, and plans inside the
+  derated-braking shape as well; that costs nothing measurable. `flip.py` enforces the two
+  sloped pairs at every eighth of an interval, not only at nodes: the plan rides the calf's line
+  at lift-off and otherwise overshoots it between nodes.
+
+`PEAK_TORQUE` / `MAX_SPEED` are the URDF ratings and must keep matching `go2.xml`'s `forcerange`;
+they are the outer box only. **Do not scale the GO-M8010-6 bench curve to the battery voltage.**
+That curve (24 V, Motor SDK guide) is digitized in `tools/motor_curve.py`; its no-load speed does
+scale with bus voltage, but it describes a different motor from the one Unitree models for the
+Go2, and at 33.6 V it would promise full torque to 27 rad/s. The bus voltage behind the Go2HV
+numbers is not published, so what a full pack adds is unknown until a joint is measured.
 
 **Joint dynamics are placeholders pending system identification.** `ARMATURE` (0.01 / 0.02),
 `DAMPING` (0.1) and `FRICTIONLOSS` (0.2 N·m) in `constants.py` are Unitree's own simulation values
@@ -202,7 +219,8 @@ robot-specific is here and reads `constants.py`:
   actuators *and keyframes* (mjlab adds its own motors and `init_state` key; leaving the keys in
   fails compile). Actuators are `DcMotorActuatorCfg` (kp 60, kd 2): the only mjlab actuator that
   honours a feedforward torque, and its linear torque-speed clip is exactly the hardware envelope
-  once `saturation_effort = peak / (1 − CORNER_SPEED_FRAC)`. Armature/damping stay the XML's.
+  for a driving joint (`effort_limit`, `saturation_effort`, `velocity_limit` come from
+  `torque_speed_halfplanes()`); it does not fade braking. Armature/damping stay the XML's.
   `soft_joint_pos_limit_factor` **must be 1.0** — the reference runs the calves to 0.02 rad from
   the hard limit and any smaller factor clips it on reset and penalises it.
 * **`actions.py`** — `JointPositionFeedforwardAction`: position target `q_ref[t] + scale·action`

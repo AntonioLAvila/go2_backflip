@@ -5,6 +5,15 @@ and its three weeks of logs, were deleted on 2026-09-19; see git history before 
 
 ## Where it stands (2026-12-03)
 
+Re-shipped a second time on 2026-12-03 with a new torque-speed envelope: Unitree's own Go2
+actuator model (`UnitreeActuatorCfg_Go2HV`, `unitree_rl_lab`) instead of the GO-M8010-6 bench
+curve. At the hip/thigh that is 20.2 N·m driving (was 23.7), full torque to 13.5 rad/s (was
+17.2), zero at 30 rad/s; the calf gets the same through its 1.917 linkage. The optimizer plans
+inside 90 % of it and now enforces it at every eighth of an interval. Effect: sweep 18/19 (the
+new 19th case, Unitree's braking derate, lands with the rear knees grazing), Monte Carlo still
+100 % landed, clean 49 % → 34 %. The cost is not comparable with earlier entries: torque is
+normalised by the new, lower `u_max`.
+
 Re-shipped on 2026-12-03 after `go2.xml`'s joint dynamics were corrected to Unitree's own
 simulation values: damping 0.05 → 0.1 N·m·s/rad, and frictionloss 0.2 N·m added. Neither value
 is measured; both are placeholders until a sys-id (`constants.py`). The optimizer sees the new
@@ -12,8 +21,8 @@ damping; dry friction is outside its model and acts on the tracking controller a
 disturbance. Effect: sweep unchanged (17/18), Monte Carlo still 100 % landed, clean
 54 % → 49 %, peak torques up ~0.3 N·m.
 
-`reference/backflip.npz` — 942 samples, 1.882 s: load 0.535, launch 0.278, flight
-0.408, absorb 0.663. Apex base height 0.60 m. Cold start, IPOPT `Solve_Succeeded` in 59
+`reference/backflip.npz` — 928 samples, 1.854 s: load 0.518, launch 0.295, flight
+0.408, absorb 0.634. Apex base height 0.60 m. Cold start, IPOPT `Solve_Succeeded` in 63
 iterations (~6 s in IPOPT, ~40 s wall including CasADi graph construction), constraint violation
 1e-8, dual infeasibility ~1e-10.
 
@@ -21,11 +30,11 @@ iterations (~6 s in IPOPT, ~40 s wall including CasADi graph construction), cons
 |---|---|---|
 | IPOPT `is_success()` | never (dual inf. floor ~3, viol 0.58) | yes, from a cold start |
 | time to a solution | hours of chained restart bursts | ~40 s |
-| audit | 11/11 at knots; tape over hardware envelope by 0.51 N·m | 17/17 on the 500 Hz tape, 5.8 N·m *inside* hardware envelope |
-| peak torque hip / thigh / calf (N·m) | 21.6 / 23.2 / 44.1 (all at the limit) | 7.8 / 15.6 / 27.4 |
+| audit | 11/11 at knots; tape over hardware envelope by 0.51 N·m | 17/17 on the 500 Hz tape, 0.8 N·m *inside* the hardware envelope (rear calf at lift-off) |
+| peak torque hip / thigh / calf (N·m) | 21.6 / 23.2 / 44.1 (all at the limit) | 7.9 / 15.2 / 28.2 |
 | closed-loop MuJoCo, PD+FF, nominal | lands, rear knees scrape the floor | lands clean |
-| `mj_track --sweep` | 13/18 land | 17/18 land (fails only kp=20) |
-| `mj_track --monte-carlo` | 78.5 % land, 6 % clean | 100 % land (500 trials), 49 % clean (54 % before frictionloss) |
+| `mj_track --sweep` | 13/18 land | 18/19 land (fails only kp=20) |
+| `mj_track --monte-carlo` | 78.5 % land, 6 % clean | 100 % land (500 trials), 34 % clean (49 % before the Go2HV envelope, 54 % before frictionloss) |
 | lands with **no feedforward** at all | no (does not rotate) | yes |
 
 "Clean" = no geom other than a foot ever touches the floor. The remaining stray contacts under
@@ -66,6 +75,13 @@ absorb phase, i.e. the feedback controller's job, not the reference's.
 
 ## Open
 
+* The torque-speed envelope is the vendor's simulation model, not a measurement, and two things
+  about it are unknown. (1) The bus voltage behind it, so what a full 33.6 V pack adds: the bench
+  curve says no-load speed scales with voltage, but the plan draws ~1.3 kW at launch, which sags
+  a full pack to roughly 29-31 V for an assumed 0.05-0.10 Ω (`tools/motor_curve.py`). (2) Whether
+  braking torque really fades with speed as Unitree's clip has it. Physics says no; if it does,
+  the rear knees graze the floor on landing (`mj_track --derate-braking`). A joint on a dyno,
+  or logged torque/speed/bus voltage from a hard landing, would settle both.
 * Mesh dependence: warm-started 2× refinement raises cost ~19 % (0.72 → 0.85), almost all of it
   in the `w_du`/`w_a` terms around the contact switches. Trajectories are visually the same and
   both audit 17/17. Not a blocker; a cleaner fix would be a short explicit "unload" sub-phase.

@@ -7,8 +7,9 @@ trajectory was solved and validated on.
 Actuators are ``DcMotorActuatorCfg`` -- an explicit ``kp (q* - q) + kd (qd* - qd) + tau_ff`` law
 on a ``<motor>`` -- because that is the only mjlab actuator that honours a feedforward torque
 (``ActuatorCmd.effort_target``); MuJoCo's built-in position/PD actuators drop it. Its linear
-torque-speed clip ``min(peak, stall * (1 - qd / w_max))`` is exactly this repo's hardware
-envelope (``constants.torque_speed_halfplanes``) once ``stall = peak / (1 - CORNER_SPEED_FRAC)``.
+torque-speed clip ``min(peak, stall * (1 - qd / w_no_load))`` is this repo's envelope
+(``constants.torque_speed_halfplanes``) wherever a joint drives. It does not derate braking with
+speed, which ``constants.torque_speed_bound`` (Unitree's own clip) does.
 """
 
 from __future__ import annotations
@@ -72,14 +73,15 @@ def get_go2_spec() -> mujoco.MjSpec:
 
 
 def _motor(kind: str, names: tuple[str, ...], kp: float, kd: float, delay_max_lag: int) -> DcMotorActuatorCfg:
-    peak = K.PEAK_TORQUE[kind]
+    j = K.JOINT_NAMES.index(f"FL_{kind}_joint")
+    u_max, k, stall = (x[j] for x in K.torque_speed_halfplanes())
     return DcMotorActuatorCfg(
         target_names_expr=names,
         stiffness=kp,
         damping=kd,
-        effort_limit=peak,
-        saturation_effort=peak / (1.0 - K.CORNER_SPEED_FRAC),
-        velocity_limit=K.MAX_SPEED[kind],
+        effort_limit=u_max,
+        saturation_effort=stall,
+        velocity_limit=stall / k,           # the no-load speed
         # armature / frictionloss / viscous_damping stay None: go2.xml is ground truth
         # (constants.ARMATURE / DAMPING / FRICTIONLOSS); domain randomisation varies them per env.
         delay_min_lag=0,

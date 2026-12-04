@@ -4,8 +4,8 @@ Single source of truth for both the Drake TO and the mjlab RL config, so the two
 stages cannot drift apart. Poses here mirror the <keyframe> block in go2.xml.
 
 The actuator envelope lives ONLY here -- the MJCF deliberately carries just the flat box.
-torque_speed_bound() is the checker; torque_speed_halfplanes() is the same envelope in the
-form an NLP can hold. Both read the same constants, so they cannot drift.
+torque_speed_bound() is the checker; torque_speed_halfplanes() is the convex set inside it that
+an NLP can hold. Both read the same constants, so they cannot drift.
 """
 
 from __future__ import annotations
@@ -47,16 +47,35 @@ JOINT_NAMES = [
 ACTUATOR_NAMES = [n.replace("_joint", "") for n in JOINT_NAMES]
 
 # --- Actuator data ----------------------------------------------------------
-# HARDWARE peaks, in N.m. These are the datasheet/MJCF numbers and must keep matching
-# go2.xml's actuator forcerange -- verify_parity Check A compares Drake's effort_limit against
-# MuJoCo's forcerange, and mj_divergence.py clips against these because that is what the real
-# actuator will do. Do NOT derate these; the optimizer derates NOMINAL_TORQUE below.
+# Ratings from Unitree's Go2 URDF, carried verbatim by go2.xml (`forcerange`): verify_parity
+# Check A compares Drake's effort_limit against MuJoCo's forcerange, and mj_divergence.py clips
+# against these. They are the outer box, not what a joint can deliver while moving -- that is
+# the torque-speed envelope below.
 PEAK_TORQUE = {"hip": 23.7, "thigh": 23.7, "calf": 45.43}      # N.m
 MAX_SPEED = {"hip": 30.1, "thigh": 30.1, "calf": 15.7}         # rad/s
 
-# Unitree's advertised calf figure is 45 N.m; the MJCF carries 45.43. The optimizer derates
-# from the number the vendor stands behind (flip.Config.torque_sf * NOMINAL_TORQUE).
-NOMINAL_TORQUE = {"hip": 23.7, "thigh": 23.7, "calf": 45.0}
+# The calf motor drives the knee through a linkage; hip and thigh are direct. The URDF gives
+# the ratio twice over (45.43 / 23.7 = 30.1 / 15.7 = 1.917): torque up, speed down.
+LINKAGE = {"hip": 1.0, "thigh": 1.0, "calf": 45.43 / 23.7}
+
+# Torque-speed envelope of the Go2's motor, at the motor output (before the calf linkage).
+# Source: Unitree's own actuator model for this robot, `UnitreeActuatorCfg_Go2HV` in
+# unitree_rl_lab (source/unitree_rl_lab/unitree_rl_lab/assets/robots/unitree_actuators.py):
+# X1 "maximum speed at full torque (T-N curve knee point)", X2 "no-load speed test", Y1 / Y2
+# "peak torque test" with torque and speed in the same / opposite direction. Flat at the peak
+# up to the knee, then linear to zero at the no-load speed. The bus voltage of those tests is
+# not stated, and Unitree applies the four numbers to all twelve joints; here the calf gets them
+# through LINKAGE, which lands on the URDF's 15.7 rad/s and 45 N.m.
+#
+# This is NOT the GO-M8010-6 bench curve (support.unitree.com Motor SDK guide, 24 V) scaled to
+# the Go2's 28.8-33.6 V pack. That curve says full torque to 16.4 rad/s at 24 V and, since its
+# no-load speed scales with bus voltage, to 27 rad/s at 33 V -- far outside what Unitree
+# models for the Go2. tools/motor_curve.py holds the digitized curve and the comparison.
+# Until someone measures a Go2 joint, the vendor's Go2 numbers are the design basis.
+MOTOR_KNEE_SPEED = 13.5        # rad/s
+MOTOR_NO_LOAD_SPEED = 30.0     # rad/s
+MOTOR_PEAK_DRIVING = 20.2      # N.m, torque and speed in the same direction
+MOTOR_PEAK_BRAKING = 23.4      # N.m, torque opposing speed
 
 # --- Joint dynamics: PLACEHOLDERS PENDING SYSTEM IDENTIFICATION -------------------------
 # None of these three is measured. They are Unitree's own simulation values, adopted so the
@@ -83,49 +102,66 @@ def joint_kind(name: str) -> str:
     return name.split("_")[1]
 
 
+def _per_joint(table: dict[str, float]) -> np.ndarray:
+    return np.array([table[joint_kind(n)] for n in JOINT_NAMES])
+
+
 def hardware_torque_limits() -> np.ndarray:
-    """Datasheet peak torque per actuator -- what the real actuator and the MJCF allow, with no
-    factor of safety. The optimizer derates NOMINAL_TORQUE instead (flip.Config.torque_sf)."""
-    return np.array([PEAK_TORQUE[joint_kind(n)] for n in JOINT_NAMES])
+    """URDF / MJCF peak torque per actuator: the outer box (go2.xml's forcerange)."""
+    return _per_joint(PEAK_TORQUE)
 
 
 def speed_limits() -> np.ndarray:
-    return np.array([MAX_SPEED[joint_kind(n)] for n in JOINT_NAMES])
+    """URDF speed rating per joint; within 0.3 % of the envelope's no-load speed."""
+    return _per_joint(MAX_SPEED)
 
 
-# Corner of the two-segment envelope, as a fraction of no-load speed.
-# Digitized from the GO-M8010-6 "FOC Controlled Characteristic Graph" (24 V, p.6 of the
-# motor manual): rotor speed vs rotor torque is a straight line,
-#     rpm = 1746.5 - 200.2 * tau_rotor      (0.2 .. 4.0 N.m, fit rms 4 rpm)
-# At the joint (6.33:1) that is no-load 28.9 rad/s -- the 30.1 rad/s spec -- stalling at
-# 55.2 N.m, i.e. 2.33x the 23.7 N.m current limit. Flat until the two meet:
-CORNER_SPEED_FRAC = 1.0 - 23.7 / 55.2  # 0.571
+def drive_torque_limits() -> np.ndarray:
+    """Peak torque a joint can deliver in the direction it is moving, below the knee speed."""
+    return MOTOR_PEAK_DRIVING * _per_joint(LINKAGE)
 
 
-def torque_speed_bound(qd: np.ndarray, peak: np.ndarray | None = None) -> np.ndarray:
-    """|tau| <= peak, flat to CORNER_SPEED_FRAC*w_max, then linear to 0 at w_max."""
-    peak = hardware_torque_limits() if peak is None else peak
-    w_max = speed_limits()
-    derate = (w_max - np.abs(qd)) / (w_max * (1.0 - CORNER_SPEED_FRAC))
-    return peak * np.clip(derate, 0.0, 1.0)
+def torque_speed_bound(qd: np.ndarray, tau: np.ndarray | None = None,
+                       derate_braking: bool = False) -> np.ndarray:
+    """Largest |tau| each joint delivers at joint speed qd.
 
+    Driving (tau and qd share a sign, or tau not given): MOTOR_PEAK_DRIVING up to the knee
+    speed, then linear to zero at the no-load speed -- the bus voltage runs out against back-EMF.
+    Braking: MOTOR_PEAK_BRAKING at any speed. A back-driven motor is helped by its back-EMF, not
+    limited by it, so only the current limit applies.
 
-def torque_speed_halfplanes(peak: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
-    """(k, tau_stall) putting torque_speed_bound into a form an NLP can hold.
-
-    abs() and clip() are non-smooth, so the bound above cannot be a constraint. The same
-    envelope is the intersection of four half-planes per joint, linear in (tau, qd):
-
-        -tau_peak <= tau <= tau_peak
-         tau + k*qd <= tau_stall
-        -tau - k*qd <= tau_stall
-
-    These leave regeneration -- tau opposing qd -- underated, which is the physical behaviour
-    and the one place they intentionally differ from torque_speed_bound.
+    Unitree's simulation clip (unitree_rl_lab `UnitreeActuator._clip_effort`) fades braking
+    above the knee as well. derate_braking=True reproduces it verbatim; mj_track carries it as a
+    perturbation because it decides whether the landing is clean.
     """
-    peak = hardware_torque_limits() if peak is None else peak
-    tau_stall = peak / (1.0 - CORNER_SPEED_FRAC)
-    return tau_stall / speed_limits(), tau_stall
+    r = _per_joint(LINKAGE)
+    braking = np.zeros(np.shape(qd), bool) if tau is None else np.asarray(tau) * qd < 0
+    w = np.abs(qd) * r                                         # motor-side speed
+    fade = np.clip((MOTOR_NO_LOAD_SPEED - w) / (MOTOR_NO_LOAD_SPEED - MOTOR_KNEE_SPEED), 0.0, 1.0)
+    return np.where(braking, MOTOR_PEAK_BRAKING * r * (fade if derate_braking else 1.0),
+                    MOTOR_PEAK_DRIVING * r * fade)
+
+
+def torque_speed_halfplanes(sf: float = 1.0) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """(u_max, k, tau_stall): the envelope in a form an NLP can hold, scaled by sf.
+
+    abs(), clip() and the driving/braking switch are non-smooth, so torque_speed_bound cannot be
+    a constraint. This is the largest convex set inside it, six half-planes per joint, linear in
+    (tau, qd):
+
+        -u_max <= tau <= u_max
+        |tau + k*qd| <= tau_stall          (derates driving above the knee)
+        |tau - k*qd| <= tau_stall          (derates braking above the knee)
+
+    It equals torque_speed_bound wherever the joint drives. Braking is capped at the driving
+    peak rather than the higher braking one, which is the only place the two differ
+    (tools/check_envelope.py). sf scales torque, not speed: every line still reaches zero at the
+    no-load speed.
+    """
+    r = _per_joint(LINKAGE)
+    u_max = sf * MOTOR_PEAK_DRIVING * r
+    k = u_max * r / (MOTOR_NO_LOAD_SPEED - MOTOR_KNEE_SPEED)
+    return u_max, k, k * MOTOR_NO_LOAD_SPEED / r
 
 
 # --- Poses (mirror go2.xml <keyframe>) --------------------------------------

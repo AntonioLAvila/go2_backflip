@@ -55,7 +55,7 @@ class Config:
         Phase("absorb", ("front", "rear"), 24, 0.15, 0.80, 0.40),
     )
     mu: float = K.MU_TO
-    torque_sf: float = 0.90            # fraction of nominal torque the reference may use
+    torque_sf: float = 0.90            # fraction of the torque-speed envelope the reference may use
     speed_sf: float = 0.90
     body_clearance: float = 0.03       # m, every non-foot witness sphere, every node
     foot_clearance: float = 0.02       # m, swing feet away from their phase boundaries
@@ -99,11 +99,9 @@ class _NLP:
 
 def _limits(cfg):
     idx = [K.THIGH_IDX[0], K.CALF_IDX[0], K.THIGH_IDX[2], K.CALF_IDX[2]]
-    nominal = np.array([K.NOMINAL_TORQUE[K.joint_kind(n)] for n in K.JOINT_NAMES])
-    u_max = cfg.torque_sf * nominal[idx]
-    w_max = K.speed_limits()[idx]
-    stall = u_max / (1.0 - K.CORNER_SPEED_FRAC)
-    return u_max, cfg.speed_sf * w_max, stall / w_max, stall, cfg.torque_sf * K.NOMINAL_TORQUE["hip"]
+    u_max, k, stall = K.torque_speed_halfplanes(cfg.torque_sf)
+    w_max = cfg.speed_sf * K.speed_limits()
+    return u_max[idx], w_max[idx], k[idx], stall[idx], u_max[K.HIP_IDX[0]]
 
 
 def initial_guess(cfg: Config):
@@ -196,8 +194,8 @@ def build(cfg: Config, guess=None):
 
             # actuators: torque-speed halfplanes on the sagittal motors, flat bound on the hips
             qd = v[LEGS]
-            nlp.con("ts+", u + k_ts * qd, -np.inf, stall, scale=20.0)
-            nlp.con("ts-", -u - k_ts * qd, -np.inf, stall, scale=20.0)
+            nlp.con("drive", u + k_ts * qd, -stall, stall, scale=20.0)
+            nlp.con("brake", u - k_ts * qd, -stall, stall, scale=20.0)
             nlp.con("hip", sag.hip(q, v, a, lf, lr), -hip_max, hip_max, scale=20.0)
 
             # friction cone, except where the force is pinned to zero for a clean release
@@ -239,6 +237,18 @@ def build(cfg: Config, guess=None):
             for s, f, sc in (("q", "v", 1.0), ("v", "a", 10.0)):
                 nlp.con(f"hs_mid_{s}", m_[s] - 0.5 * (a_[s] + b_[s]) - h / 8 * (a_[f] - b_[f]), scale=sc)
                 nlp.con(f"hs_end_{s}", b_[s] - a_[s] - h / 6 * (a_[f] + 4 * m_[f] + b_[f]), scale=sc)
+
+            # The envelope again between the nodes, at every eighth of the interval, on the tape's
+            # own polynomials (cubic Hermite v, quadratic u -- tape.py). The plan rides the steep
+            # torque-speed line at lift-off and overshoots it between nodes (0.18 N.m with node
+            # rows only, 0.12 with quarter points); these rows cost no variables and hold it there.
+            for s_ in (0.125, 0.25, 0.375, 0.625, 0.75, 0.875):
+                vq = ((2 * s_**3 - 3 * s_**2 + 1) * a_["v"] + (s_**3 - 2 * s_**2 + s_) * h * a_["a"]
+                      + (-2 * s_**3 + 3 * s_**2) * b_["v"] + (s_**3 - s_**2) * h * b_["a"])[LEGS]
+                uq = (2 * (s_ - 0.5) * (s_ - 1) * a_["u"] - 4 * s_ * (s_ - 1) * m_["u"]
+                      + 2 * s_ * (s_ - 0.5) * b_["u"])
+                nlp.con("drive_q", uq + k_ts * vq, -stall, stall, scale=20.0)
+                nlp.con("brake_q", uq - k_ts * vq, -stall, stall, scale=20.0)
 
             # running cost, Simpson
             def run(nd):

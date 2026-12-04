@@ -1,4 +1,4 @@
-"""torque_speed_halfplanes() must reproduce torque_speed_bound(), and differ only where intended.
+"""torque_speed_halfplanes() must sit inside torque_speed_bound(), and differ only where intended.
 
     uv run tools/check_envelope.py
 """
@@ -13,24 +13,29 @@ from go2_backflip import constants as K
 
 
 def main() -> int:
-    k, tau_stall = K.torque_speed_halfplanes()
+    u_max, k, stall = K.torque_speed_halfplanes()
     rng = np.random.default_rng(0)
     qd = rng.uniform(-1, 1, (10000, 12)) * K.speed_limits()
 
-    # Half-plane cap in the motoring quadrant, i.e. tau taking the sign of qd.
-    hp = np.minimum(K.hardware_torque_limits(), tau_stall - k * np.abs(qd))
-    ref = np.array([K.torque_speed_bound(row) for row in qd])
+    # The half-planes as a bound on |tau| at a given speed: the same for both signs of tau.
+    hp = np.clip(np.minimum(u_max, stall - k * np.abs(qd)), 0.0, None)
 
-    err = np.abs(hp - ref).max()
-    ok = err < 1e-12
-    print(f"[{'PASS' if ok else 'FAIL'}] motoring quadrant agrees -- max err {err:.2e} N.m")
+    drive = K.torque_speed_bound(qd, np.sign(qd))
+    err = np.abs(hp - drive).max()
+    ok = err < 1e-9
+    print(f"[{'PASS' if ok else 'FAIL'}] driving: half-planes equal torque_speed_bound -- max err {err:.2e} N.m")
 
-    # Braking: the half-planes allow peak torque at any speed, torque_speed_bound does not.
-    brake = np.minimum(K.hardware_torque_limits(), tau_stall + k * np.abs(qd))
-    n = int((brake > ref + 1e-9).sum())
-    print(f"[INFO] regenerating quadrant underated at {n}/{ref.size} samples, as intended")
+    brake = K.torque_speed_bound(qd, -np.sign(qd), derate_braking=True)
+    inside = bool((hp <= brake + 1e-9).all())
+    ok &= inside
+    gap = (brake - hp).max()
+    print(f"[{'PASS' if inside else 'FAIL'}] braking: half-planes inside Unitree's derated clip -- "
+          f"up to {gap:.1f} N.m unused (driving peak used as the braking cap)")
 
-    print(f"tau_stall {np.round(tau_stall[:3], 2)}  k {np.round(k[:3], 2)}")
+    i, j = K.THIGH_IDX[0], K.CALF_IDX[0]
+    for name, n in (("hip/thigh", i), ("calf", j)):
+        print(f"{name:9s} peak {u_max[n]:5.1f} N.m to {(stall[n] - u_max[n]) / k[n]:5.2f} rad/s, "
+              f"zero at {stall[n] / k[n]:5.2f} rad/s  (stall intercept {stall[n]:.1f} N.m)")
     return 0 if ok else 1
 
 

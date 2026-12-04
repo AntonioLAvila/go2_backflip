@@ -30,11 +30,10 @@ SCENE = str(Path(K.MODEL_PATH).parent / "scene.xml")
 FOOT_GEOMS = set(K.FEET)
 
 
-def hardware_clip(tau: np.ndarray, qd: np.ndarray) -> np.ndarray:
-    """What the motor will actually deliver: datasheet peak and the torque-speed halfplanes."""
-    pk = K.hardware_torque_limits()
-    k, stall = K.torque_speed_halfplanes(pk)
-    return np.clip(tau, np.maximum(-pk, -stall - k * qd), np.minimum(pk, stall - k * qd))
+def hardware_clip(tau: np.ndarray, qd: np.ndarray, derate_braking: bool = False) -> np.ndarray:
+    """What the motor will actually deliver: the Go2 torque-speed envelope (constants.py)."""
+    lim = K.torque_speed_bound(qd, tau, derate_braking)
+    return np.clip(tau, -lim, lim)
 
 
 def pitch_unwrapped(quat_wxyz: np.ndarray) -> np.ndarray:
@@ -46,7 +45,7 @@ def pitch_unwrapped(quat_wxyz: np.ndarray) -> np.ndarray:
 
 
 def rollout(ref, kp, kd, hold=1.0, mass_scale=1.0, friction=None, latency_steps=0,
-            push=0.0, substeps=2, viewer=None, seed=0, q_noise=0.0):
+            push=0.0, substeps=2, viewer=None, seed=0, q_noise=0.0, derate_braking=False):
     t, qpos, qvel, ctrl = ref["t"], ref["qpos"], ref["qvel"], ref["ctrl"]
     dt = float(np.diff(t).mean())
     m = mujoco.MjModel.from_xml_path(SCENE)
@@ -74,7 +73,7 @@ def rollout(ref, kp, kd, hold=1.0, mass_scale=1.0, friction=None, latency_steps=
         q_m, qd_m = meas.pop(0)
         want = ff + kp * (q_ref - q_m) + kd * (qd_ref - qd_m)
         for _ in range(substeps):
-            tau = hardware_clip(want, d.qvel[6:])
+            tau = hardware_clip(want, d.qvel[6:], derate_braking)
             d.ctrl[:] = tau
             if push and 0 <= i - int(0.5 * n_ref) < int(0.05 / dt):      # a 50 ms shove
                 d.xfrc_applied[1, :3] = push * rng.standard_normal(3)
@@ -129,6 +128,7 @@ SWEEP = (
     + [(f"latency {n*2} ms", dict(latency_steps=n)) for n in (1, 2, 4)]
     + [(f"push {f:g} N", dict(push=f)) for f in (50, 150)]
     + [("no feedforward", dict(no_ff=True))]
+    + [("braking derated", dict(derate_braking=True))]      # Unitree's simulation clip, verbatim
 )
 
 
@@ -185,6 +185,8 @@ def main() -> int:
     ap.add_argument("--latency-steps", type=int, default=0)
     ap.add_argument("--push", type=float, default=0.0, help="N, random impulse-ish shove mid-tape")
     ap.add_argument("--no-ff", action="store_true", help="PD only, no feedforward torque")
+    ap.add_argument("--derate-braking", action="store_true",
+                    help="fade braking torque above the knee speed too, as Unitree's sim clip does")
     ap.add_argument("--view", action="store_true")
     ap.add_argument("--save", type=Path, default=None,
                     help="write the closed-loop rollout as an npz that tools/replay.py plays")
@@ -200,7 +202,7 @@ def main() -> int:
     if args.no_ff:
         ref["ctrl"] = np.zeros_like(ref["ctrl"])
     kw = dict(hold=args.hold, mass_scale=args.mass_scale, friction=args.friction,
-              latency_steps=args.latency_steps, push=args.push)
+              latency_steps=args.latency_steps, push=args.push, derate_braking=args.derate_braking)
     if args.view:
         import time
         import mujoco.viewer

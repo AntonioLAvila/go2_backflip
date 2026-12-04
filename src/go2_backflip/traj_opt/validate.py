@@ -47,9 +47,10 @@ class Check(NamedTuple):
         return self.value <= self.limit
 
 
-def _halfplane_over(tau, qd, peak):
-    k, stall = K.torque_speed_halfplanes(peak)
-    return np.max([np.abs(tau) - peak, tau + k * qd - stall, -tau - k * qd - stall], axis=0).max()
+def _halfplane_over(tau, qd, sf):
+    u_max, k, stall = K.torque_speed_halfplanes(sf)
+    return np.max([np.abs(tau) - u_max, np.abs(tau + k * qd) - stall, np.abs(tau - k * qd) - stall],
+                  axis=0).max()
 
 
 def _pitch(qpos):
@@ -106,10 +107,9 @@ def audit(d, mu=K.MU_TO, clearance=0.02, torque_sf=None) -> list[Check]:
     add("tape satisfies MuJoCo inverse dynamics", resid.max(), 0.5, "N, N.m")
 
     add("torque inside the DESIGN torque-speed envelope",
-        _halfplane_over(ctrl, qvel[:, 6:], torque_sf * np.array(
-            [K.NOMINAL_TORQUE[K.joint_kind(j)] for j in K.JOINT_NAMES])), 0.05, "N.m over")
+        _halfplane_over(ctrl, qvel[:, 6:], torque_sf), 0.05, "N.m over")
     add("torque inside the HARDWARE torque-speed envelope",
-        _halfplane_over(ctrl, qvel[:, 6:], K.hardware_torque_limits()), 0.0, "N.m over")
+        (np.abs(ctrl) - K.torque_speed_bound(qvel[:, 6:], ctrl)).max(), 0.0, "N.m over")
     add("joint speed limits", (np.abs(qvel[:, 6:]) / K.speed_limits()).max(), 1.0, "of max")
     jr = m.jnt_range[1:]
     add("joint position limits", np.max([jr[:, 0] - qpos[:, 7:], qpos[:, 7:] - jr[:, 1]]), 1e-6, "rad over")
