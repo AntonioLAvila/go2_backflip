@@ -100,7 +100,7 @@ absorb phase, i.e. the feedback controller's job, not the reference's.
 * RL (mjlab tracking task): `reference/backflip_mjlab.npz`, 50 fps, 0.5 s standing hold
   before and 1.0 s after; extras `ctrl_ff`, `contact`, `grf`, `phase`. The mjlab environment now
   exists: `src/go2_backflip/rl/`, tasks `Mjlab-Tracking-Flat-Unitree-Go2-Backflip[-State-Estimation]`
-  (see CLAUDE.md, "Stage 2"). Not trained yet.
+  (see CLAUDE.md, "Stage 2"). Trained since; see the RL sections below.
 * Deterministic: `tools/mj_track.py` *is* a working baseline controller (kp 60, kd 2 + `ctrl`).
   The natural upgrade is TVLQR about the tape using `sagittal.py`'s exact derivatives.
 
@@ -125,6 +125,120 @@ tracks to 1-7 cm mean body error.
 
 Open for training: the stock tracking terminations (`anchor_ori` 0.8, `ee_body_pos` 0.25 m) are
 what end noisy replays at touchdown -- expect them to dominate early `Episode_Termination` and
-loosen if they do; the adaptive frame sampler has only 4 bins on a 3.4 s clip. Deployment note:
+loosen if they do (`ee_body_pos` was removed on 2026-12-04, see below); the adaptive frame sampler
+has only 4 bins on a 3.4 s clip. Deployment note:
 mjlab's ONNX metadata does not carry kp/kd (the DcMotor `<motor>` has gain 1), `ctrl_ff`, or the
 reference offset -- the hardware stage reads those from `go2_robot.py` and the npz.
+
+## RL stage: feet-only finetune and what it changed (2026-12-04)
+
+`tools/rl_eval.py`, training randomisation, every episode from frame 0:
+
+| | `go2hv-envelope/model_9999` | `feet-only-finetune/model_12998` |
+|---|---|---|
+| landed / clean, 1024 envs | 100 % / 55.2 % | 100 % / 99.9 % |
+| least non-foot floor clearance, median / worst | 0.4 / -9.3 mm | 22.6 / -0.2 mm (one thigh graze, 30 N) |
+| nominal: least clearance (rear shank) | 3.2 mm | 30.3 mm |
+
+Pooled over 21504 randomised episodes (three unseeded runs) the finetune lands 21502 and is clean
+in 21498: two crashes (`anchor_ori`), one head strike (~3.7 kN) and three hip/thigh grazes (up
+to 1.2 kN) that still land. About 0.6 % of episodes come within 10 mm of the floor.
+
+`ee_body_pos` is gone from the env. It was ending ~0.4 % of the finetune's episodes one frame
+before touchdown: those arrive ~70 mm high and late (base CoM randomised low and forward is the
+strongest predictor; pushes are not), a rear calf is 0.25 m off the reference in z, and with the
+termination removed nearly all of them land clean. `anchor_pos` / `anchor_ori` stay.
+
+Rewards reweighted (trained from scratch the same day, results below). The reference is an example of a feasible flip, not a
+schedule to keep; under the old weights tracking was 5.1 of the 5.0 net reward per step and all
+penalties together -0.11 (torque -0.007). Now: the six `motion_*` terms x0.5
+(`TRACKING_WEIGHT`), `ground_clearance` -20 -> -40, `self_collisions` -10 -> -20, `joint_torques`
+-2e-5 -> -2e-4. On the finetuned policy that reads 2.55 tracking, -0.09 clearance (-0.50 through
+the landing), -0.07 torque, -0.06 action rate. The policy still runs the calves at the envelope
+(peak 38.7 N.m); if L2 torque does not move that, the next term to try is one on utilisation of
+`torque_speed_bound` above `Config.torque_sf`.
+
+`safety-reweight/model_9999` (from scratch, 10k iterations, the weights above), against the
+finetune on the same env, 16384 randomised episodes each:
+
+| | `feet-only-finetune` | `safety-reweight` |
+|---|---|---|
+| `rl_eval.py`, 1024 envs | 1023 clean, exit 1 | 1024 clean, exit 0 |
+| landed / clean of 16384 | 16379 / 16370 | 16375 / 16365 |
+| least clearance, median; episodes under 20 / 10 mm | 22.3 mm; 4999 / 94 | 29.2 mm; 616 / 44 |
+| nominal least clearance | 30.3 mm | 32.0 mm |
+| sum tau^2 per step, episode mean; calf peak | 392; 37.8 N.m | 402; 37.8 N.m |
+
+Clearance improved in the bulk (the rear shanks now clear the landing; their minimum moved to
+lift-off), the ~0.1 % tail did not: 9 not landed and 10 head strikes at touchdown (~2.5 kN) versus
+5 not landed and 9 grazes (6 of them the head). Torque use did not move at all, as feared: the L2 term at -2e-4 is paid mostly for
+torque the flip needs. Tracking rewards are within 1-2 % of the finetune's, so halving their
+weight did not loosen the motion either. Open: a utilisation penalty on `torque_speed_bound`,
+and the head at touchdown.
+
+Added after that run (2026-12-04), training from scratch as `headroom-failure-cost`:
+
+* `torque_headroom` (weight -0.2): 0 below 90 % of the motor's clip at the joint's present
+  speed, 1 per joint at the clip. On `safety-reweight` it reads 0.17 per step unweighted
+  (0.27 launch, 0.43 flight, 0.21 landing; 13 steps per episode above 90 %), so -0.023 weighted,
+  a third of the L2 torque term, but with ~3.4x its slope at the clip. First number to raise if
+  the calf peaks still do not move.
+* A floor collision ends the episode at a cost: `failure` charges `FAILURE_COST` = 4 return
+  units (weight -200 x 20 ms) on every failure termination (`stray_contact`, the anchor terms).
+  A clean episode returns ~8. Self-collision stays the stock per-substep penalty (-20); a
+  self-contact termination was tried in the config and taken out again before training.
+
+`headroom-failure-cost/model_9999` (from scratch, 10k iterations) against `safety-reweight`, both
+on the current env:
+
+| | `safety-reweight` | `headroom-failure-cost` |
+|---|---|---|
+| `torque_headroom` cost per step, unweighted: launch / flight / landing | 0.275 / 0.43 / 0.21 | 0.126 / 0.44 / 0.112 |
+| control steps per episode with a calf above 90 % / 98 % of the envelope | 4.9 / 3.4 | 3.6 / 2.3 |
+| calf peak torque, median | 37.8 N.m | 37.8 N.m |
+| not clean, pooled over ~40-50k randomised episodes | ~0.09 % | ~0.07 % |
+| of which head strikes at touchdown | ~0.05 % | ~0.05 % |
+| least clearance, median; nominal | 29.2 mm; 32.0 mm | 28.8 mm; 32.7 mm |
+
+The headroom term halved the time spent in the top 10 % through launch and landing; flight (leg
+retraction at speed, where the driving bound fades) and the peak itself did not move. The
+failure cost did not touch the head-strike rate: at ~1 in 2000 episodes it is too rare an event
+to learn from. Not-landed episodes look about halved (8 in 42k against 20 in 50k), which is
+suggestive, not established. A single 1024-episode `rl_eval.py` passes or fails on one head
+strike at these rates, so compare policies on 16k+.
+
+Next run, `head-margin` (from scratch, started 2026-12-04): the head geoms get a 60 mm clearance
+margin from the reference's first airborne frame (66) to the end of the clip. Applied over the
+whole clip it cost -1.17 per step through the load phase, because the reference's crouch brings
+the head to ~48 mm there, against -0.11 through flight and landing where the strikes are; gated,
+the load phase is back to -0.002 and flight / landing read -0.12 / -0.11 on
+`headroom-failure-cost`.
+
+`head-margin/model_9999` against `headroom-failure-cost`, 16384 randomised episodes per run
+(scored 2026-12-08):
+
+| | `headroom-failure-cost` | `head-margin` |
+|---|---|---|
+| head strikes at touchdown per run | 8, 5, 3, 5 | 2, 1, 1 |
+| head least clearance at touchdown: median; episodes under 60 / 30 mm | 92 mm; 1848 / 146 | 113 mm; 190 / 4 |
+| not clean per run | 12, 8, 3, 7 | 16, 21, 16 |
+| finished the clip but not "landed" per run | 1, 0, 0, 2 | 9, 10, 8, 4 |
+| `rl_eval.py` 1024 / nominal | 1 head strike / clean | clean / clean |
+
+The gated head margin did its job: ~4x fewer head strikes and the whole touchdown distribution
+moved up 20 mm. The total did not improve because two other things appeared. Most of the
+"finished but not landed" episodes are standing, still and upright (tilt under 6 deg, base at
+0.27-0.31 m) with the rear calves or a front thigh ~0.4 rad off the final reference pose, which
+fails the 0.35 rad pose criterion in `rl_eval.py`; and the rear right hip now grazes the floor
+after touchdown in ~4 per 16384 (~0.7 kN). Torque headroom is unchanged (0.086 against 0.088
+per step). Open: whether an off-pose stand is a failure at all, given that the reference is an
+example; the rear-hip graze.
+
+Off-pose stands are not failures (decided 2026-12-08). Holding the clip's last frame for 5 s
+more with the policy running and pushes on, all 10 of 10 off-pose stands in 16384 episodes stay
+up with no non-foot contact, as do all 16371 in-pose ones; half drift back toward the reference
+pose. They are one shape: rear calves ~0.4 rad straighter, base at 0.31 m instead of 0.277,
+~5 deg nose-down. `rl_eval.py`'s "landed" no longer asks for the final leg pose (rotation, tilt
+and height only). Rescored on that basis, two runs of 16384 each: `head-margin` 6 and 9 not
+clean (1 head strike, 6 hip grazes, 8 not landed), `headroom-failure-cost` 8 and 10 (13 head
+strikes, 5 not landed). Video: `out/off_pose_stand.mp4`.

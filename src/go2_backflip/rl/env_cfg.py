@@ -29,7 +29,6 @@ from go2_backflip.rl.actions import JointPositionFeedforwardActionCfg
 from go2_backflip.rl.go2_robot import (
     GO2_ACTION_SCALE,
     GO2_BODY_NAMES,
-    GO2_CALF_BODIES,
     GO2_COLLISION_GEOMS,
     GO2_FEET,
     get_go2_robot_cfg,
@@ -44,6 +43,22 @@ DECIMATION = 10
 HISTORY_LENGTH = 5  # 100 ms of proprioception, term-major (oldest -> newest), as the walking policy
 OBS_DELAY_STEPS = (0, 1)  # 0-20 ms sensor latency
 CMD_DELAY_STEPS = 3  # 0-6 ms command latency, in physics steps (the mj_track Monte-Carlo range)
+# Floor clearance every non-foot geom should keep; the reference holds it (Config.body_clearance).
+CLEARANCE_MARGIN = 0.03
+# The head gets more, from the frame the reference leaves the ground. At touchdown it is the one
+# part that still strikes the floor (~1 episode in 2000, ~2.5 kN), and at that rate the strike
+# itself teaches nothing; ~1 % of landings bring it inside 30 mm, so a wider margin puts the
+# slope where there are episodes to learn from. Not during the launch: the reference's own
+# crouch brings the head to ~48 mm there, never strikes, and at 60 mm that phase alone cost
+# -1.2 per step, ten times the landing's share.
+HEAD_CLEARANCE_MARGIN = 0.06
+# Scale on mjlab's six motion_* tracking rewards (stock weights sum to 5.5 with root_ori at 1).
+TRACKING_WEIGHT = 0.5
+# Weight on mdp.torque_headroom_cost (1 per joint at its torque clip).
+TORQUE_HEADROOM_WEIGHT = -0.2
+# What a failure termination costs, in units of return (rewards are scaled by the 20 ms step):
+# a clean episode returns ~8, and a failure at touchdown already forfeits ~2.6 of it.
+FAILURE_COST = 4.0
 
 # A flip in flight cannot absorb the stock 0.5 m/s kicks; these are the reset-state (RSI) noise
 # and the in-episode push, both.
@@ -203,17 +218,50 @@ def go2_backflip_tracking_env_cfg(
 
     # -- rewards -----------------------------------------------------------------------------
     cfg.rewards["motion_global_root_ori"].weight = 1.0  # the relative terms re-anchor by yaw, ill-posed mid-flip
-    cfg.rewards["stray_contact"] = RewardTermCfg(
-        func=mdp.self_collision_cost, weight=-2.0,
-        params={"sensor_name": "stray_ground", "force_threshold": 5.0},
+    # The reference is an example of a feasible flip, not a schedule to keep. With the stock
+    # weights tracking was 5.1 of the 5.0 net reward per step and every penalty together -0.11
+    # (torque -0.007), so nothing but tracking steered the policy. Tracking is scaled down as a
+    # block, which keeps its shape; the safety terms below are raised.
+    for name in cfg.rewards:
+        if name.startswith("motion_"):
+            cfg.rewards[name].weight *= TRACKING_WEIGHT
+    cfg.rewards["self_collisions"].weight = -20.0
+    # Only feet may touch the floor. The termination below is the bar itself; this is the slope
+    # that leads away from it: zero while every non-foot geom keeps CLEARANCE_MARGIN (which the
+    # reference does, Config.body_clearance), 1 at touching. A contact-force penalty cannot do
+    # this job: the rear shanks lie down onto the floor at touchdown while the feet carry the
+    # load, so the contact is real but nearly force-free.
+    cfg.rewards["ground_clearance"] = RewardTermCfg(
+        func=go2_mdp.ground_clearance_cost, weight=-40.0,
+        params={"margin": CLEARANCE_MARGIN,
+                "margins_once_airborne": {"head_sphere": HEAD_CLEARANCE_MARGIN, "head_cyl": HEAD_CLEARANCE_MARGIN}},
     )
-    cfg.rewards["joint_torques"] = RewardTermCfg(func=mdp.joint_torques_l2, weight=-2e-5)
+    # Sum of squared joint torques: ~215 N^2 m^2 standing, ~600 through launch and landing.
+    cfg.rewards["joint_torques"] = RewardTermCfg(func=mdp.joint_torques_l2, weight=-2e-4)
+    # The L2 term above is paid mostly for torque the flip needs and did not move the peaks (the
+    # calves ride their clip through the launch). This one is zero below 90 % of what each motor
+    # can deliver at its present speed and 1 per joint at the clip.
+    cfg.rewards["torque_headroom"] = RewardTermCfg(
+        func=go2_mdp.torque_headroom_cost, weight=TORQUE_HEADROOM_WEIGHT, params={"fraction": 0.9}
+    )
+    # A non-foot geom on the floor ends the episode (`stray_contact` below) and costs
+    # FAILURE_COST on top of the reward it forfeits. Every failure termination carries it, not
+    # only that one: tumbling out through `anchor_ori` must not be the cheaper way to end a bad
+    # flip.
+    cfg.rewards["failure"] = RewardTermCfg(func=mdp.is_terminated, weight=-FAILURE_COST / (PHYSICS_DT * DECIMATION))
 
     # -- terminations ------------------------------------------------------------------------
     cfg.terminations["motion_finished"] = TerminationTermCfg(
         func=go2_mdp.motion_finished, params={"command_name": "motion"}, time_out=True
     )
-    cfg.terminations["ee_body_pos"].params["body_names"] = GO2_CALF_BODIES
+    # No termination on body tracking error: the reference is an example of a feasible flip, not
+    # a schedule. Under randomisation ~0.4 % of episodes arrive ~70 mm high and a frame late,
+    # put a rear calf 0.25 m off the reference in z one step before touchdown, and then land
+    # clean. The anchor terms stay: they catch a base that has left the motion altogether.
+    cfg.terminations.pop("ee_body_pos")
+    cfg.terminations["stray_contact"] = TerminationTermCfg(
+        func=go2_mdp.stray_contact, params={"sensor_name": "stray_ground"}
+    )
     cfg.terminations["nan"] = TerminationTermCfg(func=mdp.nan_detection)
 
     # -- sim ---------------------------------------------------------------------------------

@@ -9,8 +9,8 @@ deterministic tracking controller) → Unitree Go2 hardware**. Stage 1 (`src/go2
 produces a dynamically feasible backflip reference for the Go2 — `t, qpos, qvel, qacc, ctrl`, the
 contact schedule and the planned ground forces — plus the shared MJCF model, the constants both
 later stages depend on, and the checks that prove the reference against MuJoCo. Stage 2
-(`src/go2_backflip/rl/`) is the mjlab motion-tracking environment that imitates it; it is built
-and checked but not yet trained. Nothing for hardware lives here yet.
+(`src/go2_backflip/rl/`) is the mjlab motion-tracking environment that imitates it; it is built,
+checked and trained in simulation (results in `STATUS.md`). Nothing for hardware lives here yet.
 
 `STATUS.md` is the living log: current numbers, what was tried, what is open. Read it
 before assuming where things stand.
@@ -84,6 +84,9 @@ uv run tools/rl_env_check.py                  # build the env, print managers, o
 uv run tools/rl_env_check.py --replay [--view] [--action-noise 0.2]   # zero policy = mj_track's controller at 50 Hz; exit 0 iff it lands
 uv run play Mjlab-Tracking-Flat-Unitree-Go2-Backflip --agent zero --no-terminations --motion-file reference/backflip_mjlab.npz
 uv run train Mjlab-Tracking-Flat-Unitree-Go2-Backflip --env.scene.num-envs 4096 --agent.max-iterations 10000
+# Score a TRAINED policy: 1024 randomised episodes from frame 0. Exit 0 iff every one lands with
+# only its feet touching the floor. Defaults to the newest checkpoint under logs/rsl_rl/.
+uv run tools/rl_eval.py [checkpoint.pt] [--nominal]
 ```
 
 No unit-test suite exists; `verify_sagittal.py`, `validate.py`, `mj_track.py` and
@@ -232,13 +235,37 @@ robot-specific is here and reads `constants.py`:
 * **`mdp.py`** — `motion_finished` (a `time_out=True` truncation at the last frame; without it
   the command wraps and teleports mid-episode), `gravity_offset` (gravity DR emulated as a
   per-episode constant `m_b·Δg` wrench on every body, because mjlab cannot batch `opt.gravity`;
-  never add another wrench event on the robot, it would overwrite it), `reference_contact`.
+  never add another wrench event on the robot, it would overwrite it), `reference_contact`,
+  and the feet-only terms: `ground_clearance` (closed-form floor distance of every non-foot
+  collision geom, equal to `mj_geomDistance` to under a micron), `ground_clearance_cost` (the
+  reward: 0 while everything keeps `CLEARANCE_MARGIN` = 30 mm, which the reference does; 1 at
+  touching; the head geoms get `HEAD_CLEARANCE_MARGIN` = 60 mm from the reference's lift-off
+  frame on, not before, because the launch crouch itself brings the head to ~48 mm) and `stray_contact` (the termination: any non-foot geom on the floor in any physics
+  substep, at any force). Do not put a force threshold back on it: at touchdown the rear shanks
+  lie down onto the floor while the feet carry the load, so the contact penetrates by
+  millimetres yet reports ~0 N. `torque_headroom_cost` is the torque term that targets what
+  matters: zero below 90 % of what each motor delivers at its present speed (the actuator's own
+  clip, with the episode's randomised `force_limit`), 1 per joint at the clip.
 * **`env_cfg.py`** — the walking-policy-like actor (joint pos/vel, gyro, projected gravity, last
   action: 5-frame history, noise, 0–1-step delay; plus the next reference frame and the base
   orientation error; no base linear velocity / position error in the default task), all the DR
   (`pseudo_inertia`, friction, joint friction/damping/armature, `pd_gains`, `effort_limits`,
   encoder bias, gravity, velocity pushes, 0–6 ms command delay), physics 2 ms × decimation 10.
   `cone="elliptic", impratio=100` is load-bearing: pyramidal breaks the launch.
+  **The reference is an example of a feasible flip, not a schedule to keep**: the six `motion_*`
+  tracking rewards carry `TRACKING_WEIGHT` (0.5) of their stock weight, the safety terms
+  (`ground_clearance`, `self_collisions`, `joint_torques`, `torque_headroom`) are raised or added, and there is no
+  termination on body tracking error (`ee_body_pos` cut off late-but-clean landings). When a
+  policy trades tracking for clearance or torque headroom, that is the intended direction.
+  **A floor collision ends the episode and costs `FAILURE_COST`**: `stray_contact` (non-foot
+  geom on the floor, any force) is a termination, and the `failure` reward charges every failure
+  termination, the anchor ones included, so that tumbling out is never cheaper than a graze.
+  Self-collision is a per-substep penalty (`self_collisions`), not a termination.
+* **`tools/rl_eval.py`** is the figure of merit for a policy: the trained checkpoint, training
+  randomisation, every episode from frame 0, and the bar is 100 % landed with only feet touching.
+  It removes the `stray_contact` termination so a graze and a crash stay distinguishable, and
+  prints per-geom contacts and the least floor clearance. **Only the trained policy is scored
+  there** -- the zero policy is not a baseline anyone will deploy, so do not benchmark it.
 * **`tools/rl_env_check.py`** is the acceptance test for the env config, the analogue of
   `mj_track.py`: the zero policy must land the reference through mjlab. "Landed" is the pass
   criterion; "clean" is reported separately and is marginal at nominal (the head strikes the floor

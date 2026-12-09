@@ -45,6 +45,8 @@ def pitch_unwrapped(quat_wxyz: np.ndarray) -> np.ndarray:
 def build(args) -> ManagerBasedRlEnv:
     cfg = load_env_cfg(args.task, play=True)
     cfg.scene.num_envs = args.num_envs
+    # "Clean" is reported, not required (see above): keep a graze from ending the replay.
+    cfg.terminations.pop("stray_contact", None)
     act = cfg.actions["joint_pos"]
     assert isinstance(act, JointPositionFeedforwardActionCfg)
     act.ff_frame_offset = args.ff_frame_offset

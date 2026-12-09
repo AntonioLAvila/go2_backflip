@@ -36,7 +36,6 @@ GO2_BODY_NAMES = (  # MJCF order; MotionCommand requires the floating base at in
     "RL_hip", "RL_thigh", "RL_calf",
     "RR_hip", "RR_thigh", "RR_calf",
 )
-GO2_CALF_BODIES = ("FL_calf", "FR_calf", "RL_calf", "RR_calf")
 # Every collision geom that is not a foot: touching the floor with any of these is the known
 # failure mode (rear knees grazing in the landing crouch).
 GO2_COLLISION_GEOMS = tuple(
