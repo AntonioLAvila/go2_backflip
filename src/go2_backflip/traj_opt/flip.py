@@ -57,6 +57,9 @@ class Config:
     mu: float = K.MU_TO
     torque_sf: float = 0.90            # fraction of the torque-speed envelope the reference may use
     speed_sf: float = 0.90
+    # False drops every actuator limit (torque, speed, torque-speed, hip hold torque) to show what
+    # the motion would be without them. The cost is still normalised by the limited u_max.
+    actuator_limits: bool = True
     body_clearance: float = 0.03       # m, every non-foot witness sphere, every node
     foot_clearance: float = 0.02       # m, swing feet away from their phase boundaries
     clear_ramp: float = 0.2            # fraction of a phase over which that demand ramps in
@@ -145,7 +148,9 @@ def build(cfg: Config, guess=None):
 
     q_lo, q_hi = sag.q_lo + cfg.joint_inset, sag.q_hi - cfg.joint_inset
     q_lo[:3], q_hi[:3] = [-1.5, 0.05, cfg.rotation - 1.0], [1.5, 1.5, 1.0]
-    v_b = np.array([10, 10, 25] + list(w_max))
+    free = not cfg.actuator_limits
+    u_b = np.full(NJ, np.inf) if free else u_max
+    v_b = np.array([10, 10, 25] + list(np.full(NJ, np.inf) if free else w_max))
 
     V = []                                               # per phase: dict of node variables
     for p, (ph, gs) in enumerate(zip(cfg.phases, guess)):
@@ -163,7 +168,7 @@ def build(cfg: Config, guess=None):
                 q=nlp.var(f"q_{p}_{i}", NQ, lo, hi, np.clip(gs["q"][i], lo, hi)),
                 v=nlp.var(f"v_{p}_{i}", NQ, -v_b, v_b, np.clip(gs["v"][i], -v_b, v_b), 10.0),
                 a=nlp.var(f"a_{p}_{i}", NQ, -2e3, 2e3, gs["a"][i], 100.0),
-                u=nlp.var(f"u_{p}_{i}", NJ, -u_max, u_max,
+                u=nlp.var(f"u_{p}_{i}", NJ, -u_b, u_b,
                           gs["u"][i] if "u" in gs else 0.0, 20.0),
                 lam={c: nlp.var(f"lam_{c}_{p}_{i}", 2, [-2e3, 0.0], [2e3, 2e3],
                                 gs["lam"][c][i] if "lam" in gs else [0.0, lam_guess], 100.0)
@@ -194,9 +199,10 @@ def build(cfg: Config, guess=None):
 
             # actuators: torque-speed halfplanes on the sagittal motors, flat bound on the hips
             qd = v[LEGS]
-            nlp.con("drive", u + k_ts * qd, -stall, stall, scale=20.0)
-            nlp.con("brake", u - k_ts * qd, -stall, stall, scale=20.0)
-            nlp.con("hip", sag.hip(q, v, a, lf, lr), -hip_max, hip_max, scale=20.0)
+            if not free:
+                nlp.con("drive", u + k_ts * qd, -stall, stall, scale=20.0)
+                nlp.con("brake", u - k_ts * qd, -stall, stall, scale=20.0)
+                nlp.con("hip", sag.hip(q, v, a, lf, lr), -hip_max, hip_max, scale=20.0)
 
             # friction cone, except where the force is pinned to zero for a clean release
             last = i == nn - 1
@@ -242,7 +248,7 @@ def build(cfg: Config, guess=None):
             # own polynomials (cubic Hermite v, quadratic u -- tape.py). The plan rides the steep
             # torque-speed line at lift-off and overshoots it between nodes (0.18 N.m with node
             # rows only, 0.12 with quarter points); these rows cost no variables and hold it there.
-            for s_ in (0.125, 0.25, 0.375, 0.625, 0.75, 0.875):
+            for s_ in () if free else (0.125, 0.25, 0.375, 0.625, 0.75, 0.875):
                 vq = ((2 * s_**3 - 3 * s_**2 + 1) * a_["v"] + (s_**3 - 2 * s_**2 + s_) * h * a_["a"]
                       + (-2 * s_**3 + 3 * s_**2) * b_["v"] + (s_**3 - s_**2) * h * b_["a"])[LEGS]
                 uq = (2 * (s_ - 0.5) * (s_ - 1) * a_["u"] - 4 * s_ * (s_ - 1) * m_["u"]

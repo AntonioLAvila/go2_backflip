@@ -33,6 +33,8 @@ def main() -> int:
     for f in dataclasses.fields(flip.Config):
         if f.type in ("float", float):
             ap.add_argument(f"--{f.name.replace('_', '-')}", type=float, default=f.default)
+    ap.add_argument("--no-actuator-limits", dest="actuator_limits", action="store_false",
+                    help="drop every torque, speed and torque-speed limit, to see the unconstrained motion")
     ap.add_argument("--refine", type=float, default=1.0,
                     help="re-solve on a mesh this many times finer, warm-started from the first")
     ap.add_argument("--out", type=Path, default=OUT / "backflip.npz")

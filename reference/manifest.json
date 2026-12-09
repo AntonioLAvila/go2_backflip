@@ -1,5 +1,5 @@
 {
-  "commit": "d1a001e66cf4b18d5e9d9afbeac2948979f5bd7f",
+  "commit": "7a6750ba903969dd752a7973d1a740161b5f3382",
   "note": "torque-speed envelope from Unitree's Go2HV actuator model (20.2 N.m driving, knee 13.5 rad/s, no-load 30 rad/s, calf through the 1.917 linkage); envelope enforced at every eighth of an interval",
   "hz": 500.0,
   "config": {
